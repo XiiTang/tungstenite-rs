@@ -250,7 +250,17 @@ impl FrameCodec {
     where
         Stream: Write,
     {
-        if frame.len() + self.out_buffer.len() > self.max_out_buffer_len {
+        self.append_frame(frame)?;
+
+        if self.out_buffer.len() > self.out_buffer_write_len {
+            self.write_out_buffer(stream)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(super) fn append_frame(&mut self, frame: Frame) -> Result<()> {
+        if frame.len().saturating_add(self.out_buffer.len()) > self.max_out_buffer_len {
             return Err(Error::WriteBufferFull(Message::Frame(frame).into()));
         }
 
@@ -259,11 +269,7 @@ impl FrameCodec {
         self.out_buffer.reserve(frame.len());
         frame.format_into_buf(&mut self.out_buffer).expect("Bug: can't write to vector");
 
-        if self.out_buffer.len() > self.out_buffer_write_len {
-            self.write_out_buffer(stream)
-        } else {
-            Ok(())
-        }
+        Ok(())
     }
 
     /// Writes the out_buffer to the provided stream.

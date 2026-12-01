@@ -39,3 +39,24 @@ library tests and the close_observation binary. No full suite was run.
 
 Consumer: Boundless `execution::interaction` (SocketResource Close classifier)
 and `network::websocket` (MQTT WebSocket byte-stream adapter).
+
+## Surface automatic reply overflow with a finite write cap
+
+Upstream tries to append a queued automatic reply before draining old output.
+On capacity refusal it restores the reply in `additional_send`. A client can
+report successful flush after draining old bytes only. A server can terminate
+after the same drain and tokio-tungstenite treats that termination as flush
+success. An admitted reply also needs its real transport result before receive
+EOF or server termination can certify it.
+
+With a finite write cap, Ping and peer-first Close use one automatic append at
+the existing codec check, with the role's wire mask. A refusal reports
+`AutomaticReplyWriteBufferFull` with the configured maximum and any original
+received Close before read yields a normal result. An admitted Close keeps its
+pending write across receive EOF and reaches transport flush before server
+termination. Unlimited sockets retain upstream's automatic retry path.
+Application refusal and transport backpressure use the existing signals.
+
+Regression coverage in `tests/automatic_reply_limit.rs` checks both roles,
+Pong and Close overflow, the original Close, the separate application refusal,
+exact fit, blocked output and transport flush failure.

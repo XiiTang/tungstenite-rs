@@ -459,6 +459,11 @@ impl WebSocketContext {
                 match self.flush(stream) {
                     Ok(_) => {}
                     Err(Error::Io(err)) if err.kind() == io::ErrorKind::WouldBlock => {
+                        // Once a peer-first Close was admitted, wait for its reply's
+                        // transport result. An EOF in the read direction proves no write.
+                        if self.finite_peer_close_reply() {
+                            return Err(Error::Io(err));
+                        }
                         // If blocked continue reading, but try again later
                         self.unflushed_additional = true;
                     }
@@ -582,6 +587,9 @@ impl WebSocketContext {
             // server impact as a TIME_WAIT connection is immediately reopened upon
             // a new SYN with a higher seq number). (RFC 6455)
             self.frame.write_out_buffer(stream)?;
+            if self.finite_peer_close_reply() {
+                stream.flush()?;
+            }
             self.state = WebSocketState::Terminated;
             Err(Error::ConnectionClosed)
         } else {
@@ -661,7 +669,7 @@ impl WebSocketContext {
                     _ if frame.payload().len() > 125 => {
                         Err(Error::Protocol(ProtocolError::ControlFrameTooBig))
                     }
-                    OpCtl::Close => Ok(self.do_close(frame.into_close()?).map(Message::Close)),
+                    OpCtl::Close => Ok(self.do_close(frame.into_close()?)?.map(Message::Close)),
                     OpCtl::Reserved(i) => {
                         Err(Error::Protocol(ProtocolError::UnknownControlFrameType(i)))
                     }
@@ -669,7 +677,7 @@ impl WebSocketContext {
                         let data = frame.into_payload();
                         // No ping processing after we sent a close frame.
                         if self.state.is_active() {
-                            self.set_additional(Frame::pong(data.clone()));
+                            self.automatic_reply(Frame::pong(data.clone()), None)?;
                         }
                         Ok(Some(Message::Ping(data)))
                     }
@@ -715,7 +723,7 @@ impl WebSocketContext {
 
     /// Received a close frame. Tells if we need to return a close frame to the user.
     #[allow(clippy::option_option)]
-    fn do_close(&mut self, close: Option<CloseFrame>) -> Option<Option<CloseFrame>> {
+    fn do_close(&mut self, close: Option<CloseFrame>) -> Result<Option<Option<CloseFrame>>> {
         debug!("Received close frame: {close:?}");
         match self.state {
             WebSocketState::Active => {
@@ -734,20 +742,54 @@ impl WebSocketContext {
 
                 let reply = Frame::close(reply);
                 debug!("Replying to close with {reply:?}");
-                self.set_additional(reply);
+                self.automatic_reply(reply, Some(&close))?;
 
-                Some(close)
+                Ok(Some(close))
             }
             WebSocketState::ClosedByPeer | WebSocketState::CloseAcknowledged => {
                 // It is already closed, just ignore.
-                None
+                Ok(None)
             }
             WebSocketState::ClosedByUs => {
                 // We received a reply.
                 self.state = WebSocketState::CloseAcknowledged;
-                Some(close)
+                Ok(Some(close))
             }
             WebSocketState::Terminated => unreachable!(),
+        }
+    }
+
+    fn finite_peer_close_reply(&self) -> bool {
+        self.config.max_write_buffer_size != usize::MAX && self.state == WebSocketState::ClosedByPeer
+    }
+
+    fn automatic_reply(
+        &mut self,
+        mut reply: Frame,
+        received_close: Option<&Option<CloseFrame>>,
+    ) -> Result<()> {
+        let maximum = self.config.max_write_buffer_size;
+        if maximum == usize::MAX {
+            self.set_additional(reply);
+            return Ok(());
+        }
+
+        if self.role == Role::Client {
+            reply.set_random_mask();
+        }
+        match self.frame.append_frame(reply) {
+            Ok(()) => {
+                self.unflushed_additional = true;
+                Ok(())
+            }
+            Err(Error::WriteBufferFull(_)) => {
+                self.state = WebSocketState::Terminated;
+                Err(Error::AutomaticReplyWriteBufferFull {
+                    maximum,
+                    received_close: received_close.cloned(),
+                })
+            }
+            Err(error) => Err(error),
         }
     }
 

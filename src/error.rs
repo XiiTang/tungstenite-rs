@@ -2,7 +2,7 @@
 
 use std::{io, result, str, string};
 
-use crate::protocol::{frame::coding::Data, Message};
+use crate::protocol::{frame::coding::Data, CloseFrame, Message};
 #[cfg(feature = "handshake")]
 use http::{header::HeaderName, Response};
 use thiserror::Error;
@@ -56,6 +56,14 @@ pub enum Error {
     /// Message write buffer is full.
     #[error("Write buffer is full")]
     WriteBufferFull(Box<Message>),
+    /// A generated reply would exceed the configured output limit. Drop the socket.
+    #[error("Automatic reply would exceed the write buffer limit of {maximum} bytes")]
+    AutomaticReplyWriteBufferFull {
+        /// Configured serialized output limit.
+        maximum: usize,
+        /// Original peer Close, including an empty Close. Pongs carry no Close.
+        received_close: Option<Option<CloseFrame>>,
+    },
     /// UTF coding error.
     #[error("UTF-8 encoding error: {0}")]
     Utf8(String),
