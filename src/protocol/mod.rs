@@ -760,7 +760,8 @@ impl WebSocketContext {
     }
 
     fn finite_peer_close_reply(&self) -> bool {
-        self.config.max_write_buffer_size != usize::MAX && self.state == WebSocketState::ClosedByPeer
+        self.config.max_write_buffer_size != usize::MAX
+            && self.state == WebSocketState::ClosedByPeer
     }
 
     fn automatic_reply(
@@ -786,7 +787,7 @@ impl WebSocketContext {
                 self.state = WebSocketState::Terminated;
                 Err(Error::AutomaticReplyWriteBufferFull {
                     maximum,
-                    received_close: received_close.cloned(),
+                    received_close: received_close.cloned().map(Box::new),
                 })
             }
             Err(error) => Err(error),

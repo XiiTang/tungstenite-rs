@@ -59,7 +59,11 @@ fn socket(role: Role, maximum: usize, incoming: Vec<u8>) -> WebSocket<Wire> {
 }
 
 fn header(role: Role) -> usize {
-    if role == Role::Client { 6 } else { 2 }
+    if role == Role::Client {
+        6
+    } else {
+        2
+    }
 }
 
 #[test]
@@ -68,7 +72,10 @@ fn automatic_pong_overflow_is_distinct_from_a_refused_application_frame() {
         let maximum = 2 * (header(role) + 1);
         let ping = peer_control(role, 9, b"x");
         let mut socket = socket(role, maximum, ping.repeat(3));
-        assert!(matches!(socket.write(Message::binary(vec![0; maximum])), Err(Error::WriteBufferFull(_))));
+        assert!(matches!(
+            socket.write(Message::binary(vec![0; maximum])),
+            Err(Error::WriteBufferFull(_))
+        ));
         assert!(matches!(socket.read(), Ok(Message::Ping(_))));
         assert!(matches!(socket.read(), Ok(Message::Ping(_))));
         assert!(matches!(
@@ -93,8 +100,10 @@ fn automatic_close_overflow_preserves_the_original_close() {
             socket.read(),
             Err(Error::AutomaticReplyWriteBufferFull {
                 maximum: limit,
-                received_close: Some(Some(close))
-            }) if limit == maximum && u16::from(close.code) == 1000 && close.reason == "reason"
+                received_close: Some(close)
+            }) if limit == maximum && close.as_ref().as_ref().is_some_and(|close|
+                u16::from(close.code) == 1000 && close.reason == "reason"
+            )
         ));
         assert!(socket.get_ref().outgoing.is_empty());
     }
@@ -108,10 +117,14 @@ fn admitted_close_survives_pending_io_and_requires_transport_flush() {
         let mut socket = socket(role, maximum, peer_control(role, 8, payload));
         assert!(matches!(socket.read(), Ok(Message::Close(Some(_)))));
         // The input is now EOF. It cannot certify a pending write.
-        assert!(matches!(socket.read(), Err(Error::Io(error)) if error.kind() == io::ErrorKind::WouldBlock));
+        assert!(
+            matches!(socket.read(), Err(Error::Io(error)) if error.kind() == io::ErrorKind::WouldBlock)
+        );
         socket.get_mut().stalled = false;
         socket.get_mut().fail_flush = true;
-        assert!(matches!(socket.flush(), Err(Error::Io(error)) if error.kind() == io::ErrorKind::BrokenPipe));
+        assert!(
+            matches!(socket.flush(), Err(Error::Io(error)) if error.kind() == io::ErrorKind::BrokenPipe)
+        );
         socket.get_mut().fail_flush = false;
         match role {
             Role::Client => socket.flush().unwrap(),

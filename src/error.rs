@@ -62,7 +62,7 @@ pub enum Error {
         /// Configured serialized output limit.
         maximum: usize,
         /// Original peer Close, including an empty Close. Pongs carry no Close.
-        received_close: Option<Option<CloseFrame>>,
+        received_close: Option<Box<Option<CloseFrame>>>,
     },
     /// UTF coding error.
     #[error("UTF-8 encoding error: {0}")]
