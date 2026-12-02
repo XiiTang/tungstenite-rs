@@ -163,6 +163,14 @@ pub enum CapacityError {
         /// Number of fields the response buffer can hold.
         maximum: usize,
     },
+    /// The advertised payload of one frame exceeded the native frame cap.
+    #[error("Frame too long: {size} > {max_size}")]
+    FrameTooLong {
+        /// The advertised payload length.
+        size: usize,
+        /// The maximum payload length of one frame.
+        max_size: usize,
+    },
     /// Message is bigger than the maximum allowed size.
     #[error("Message too long: {size} > {max_size}")]
     MessageTooLong {

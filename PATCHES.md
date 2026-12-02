@@ -17,6 +17,20 @@ Regression cases in `handshake::client::tests` cover split and coalesced heads,
 the final head and tail, cumulative bytes, pacing and header fields.
 Upstream submission is pending for review.
 
+## Distinguish frame length from assembled message length
+
+Upstream v0.30.0 reports `MessageTooLong` for the advertised length of a frame
+and for the assembled message. The Boundless Server and product Client use the
+distinct `FrameTooLong` result for frame allocation and keep
+`MessageTooLong` for assembly. The codec keeps both check points and their
+existing sizes and limits.
+
+The native library's `protocol::frame::tests::size_limit_hit` and
+`protocol::tests::size_limiting_text_fragmented` passed in pool on macOS arm64,
+as did the client handshake, automatic reply limit and Close tests
+(58 passed, run `rt-5b1946bec07940c788e9356cbdc2d9f6`). Upstream submission is
+pending for review.
+
 ## Preserve the received Close; normalize only its automatic reply
 
 Boundless #643: a raw Close carrying forbidden code 1005 was reported as a normal

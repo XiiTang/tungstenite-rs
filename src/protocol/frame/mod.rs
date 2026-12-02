@@ -179,7 +179,7 @@ impl FrameCodec {
 
                     // Enforce frame size limit early
                     if len > max_size {
-                        return Err(Error::Capacity(CapacityError::MessageTooLong {
+                        return Err(Error::Capacity(CapacityError::FrameTooLong {
                             size: len,
                             max_size,
                         }));
@@ -365,7 +365,7 @@ mod tests {
         let mut sock = FrameSocket::new(raw);
         assert!(matches!(
             sock.read(Some(5)),
-            Err(Error::Capacity(CapacityError::MessageTooLong { size: 7, max_size: 5 }))
+            Err(Error::Capacity(CapacityError::FrameTooLong { size: 7, max_size: 5 }))
         ));
     }
 }
