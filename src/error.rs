@@ -70,6 +70,9 @@ pub enum Error {
     /// Attack attempt detected.
     #[error("Attack attempt detected")]
     AttackAttempt,
+    /// The handshake reader's cumulative read size was too small for its read count.
+    #[error("Handshake read pacing limit")]
+    HandshakeReadPacing,
     /// Invalid URL.
     #[error("URL error: {0}")]
     Url(#[from] UrlError),
@@ -146,7 +149,20 @@ pub enum CapacityError {
     /// Too many headers provided (see [`httparse::Error::TooManyHeaders`]).
     #[error("Too many headers")]
     TooManyHeaders,
-    /// Received header is too long.
+    /// Cumulative bytes read during a handshake exceeded the native limit.
+    #[error("Handshake bytes: {size} > {max_size}")]
+    HandshakeBytes {
+        /// Bytes returned by successful reads so far.
+        size: usize,
+        /// Maximum cumulative bytes.
+        max_size: usize,
+    },
+    /// The client response head exceeded the native header field array.
+    #[error("Handshake has more than {maximum} header fields")]
+    HandshakeHeaderFields {
+        /// Number of fields the response buffer can hold.
+        maximum: usize,
+    },
     /// Message is bigger than the maximum allowed size.
     #[error("Message too long: {size} > {max_size}")]
     MessageTooLong {

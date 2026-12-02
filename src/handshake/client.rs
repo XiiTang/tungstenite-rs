@@ -299,10 +299,22 @@ impl TryParse for Response {
     fn try_parse(buf: &[u8]) -> Result<Option<(usize, Self)>> {
         let mut hbuffer = [httparse::EMPTY_HEADER; MAX_HEADERS];
         let mut req = httparse::Response::new(&mut hbuffer);
-        Ok(match req.parse(buf)? {
+        let parsed = req.parse(buf).map_err(|error| match error {
+            httparse::Error::TooManyHeaders => {
+                Error::Capacity(crate::error::CapacityError::HandshakeHeaderFields {
+                    maximum: MAX_HEADERS,
+                })
+            }
+            error => error.into(),
+        })?;
+        Ok(match parsed {
             Status::Partial => None,
             Status::Complete(size) => Some((size, Response::from_httparse(req)?)),
         })
+    }
+
+    fn is_interim(&self) -> bool {
+        self.status().is_informational() && self.status() != StatusCode::SWITCHING_PROTOCOLS
     }
 }
 
@@ -336,7 +348,100 @@ pub fn generate_key() -> String {
 #[cfg(test)]
 mod tests {
     use super::{super::machine::TryParse, generate_key, generate_request, Response};
+    use super::{Error, HandshakeMachine, StageResult};
     use crate::client::IntoClientRequest;
+    use std::io::{Read, Write};
+
+    #[test]
+    fn informational_heads_keep_the_final_head_and_read_ahead() {
+        let interim = b"HTTP/1.1 103 Early Hints\r\nLink: </mqtt>\r\n\r\n";
+        for status in ["101 Switching Protocols", "403 Forbidden"] {
+            for split in [2, 19, usize::MAX] {
+                let bytes =
+                    [interim.as_slice(), format!("HTTP/1.1 {status}\r\n\r\ntail").as_bytes()]
+                        .concat();
+                let readable = bytes.as_slice();
+                let mut machine = HandshakeMachine::start_read(CappedRead(readable, split));
+                loop {
+                    match machine.single_round::<Response>().unwrap() {
+                        super::super::machine::RoundResult::StageFinished(
+                            StageResult::DoneReading { result, mut stream, mut tail },
+                        ) => {
+                            stream.read_to_end(&mut tail).unwrap();
+                            assert_eq!(result.status().as_u16().to_string(), &status[..3]);
+                            assert_eq!(tail, b"tail");
+                            break;
+                        }
+                        super::super::machine::RoundResult::Incomplete(next) => machine = next,
+                        _ => panic!("expected readable response"),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn informational_heads_share_the_cumulative_byte_budget() {
+        use super::super::machine::RoundResult;
+        use crate::error::CapacityError;
+        let interim = format!("HTTP/1.1 103 Early Hints\r\nLink: </{}>\r\n\r\n", "x".repeat(180));
+        let bytes = interim.repeat(512);
+        let stream = bytes.as_bytes();
+        let mut machine = HandshakeMachine::start_read(CappedRead(stream, 1024));
+        loop {
+            match machine.single_round::<Response>() {
+                Ok(RoundResult::Incomplete(next)) => machine = next,
+                Err(Error::Capacity(CapacityError::HandshakeBytes { size, max_size })) => {
+                    assert_eq!(max_size, 65536);
+                    assert!(size > max_size);
+                    break;
+                }
+                other => panic!("expected a cumulative byte refusal, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn informational_heads_preserve_local_pacing_and_field_failures() {
+        use super::super::machine::RoundResult;
+        use crate::error::CapacityError;
+
+        let tiny_heads = "HTTP/1.1 103 Early Hints\r\n\r\n".repeat(100);
+        let mut pacing = HandshakeMachine::start_read(CappedRead(tiny_heads.as_bytes(), 32));
+        loop {
+            match pacing.single_round::<Response>() {
+                Ok(RoundResult::Incomplete(next)) => pacing = next,
+                Err(Error::HandshakeReadPacing) => break,
+                other => panic!("expected native pacing refusal, got {other:?}"),
+            }
+        }
+
+        let fields = format!("HTTP/1.1 103 Early Hints\r\n{}\r\n", "Link: </mqtt>\r\n".repeat(125));
+        assert!(matches!(
+            Response::try_parse(fields.as_bytes()),
+            Err(Error::Capacity(CapacityError::HandshakeHeaderFields { maximum: 124 }))
+        ));
+    }
+
+    #[derive(Debug)]
+    struct CappedRead<'a>(&'a [u8], usize);
+
+    impl Read for CappedRead<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let maximum = buffer.len().min(self.1);
+            self.0.read(&mut buffer[..maximum])
+        }
+    }
+
+    impl Write for CappedRead<'_> {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            unreachable!("response-reader fixture")
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            unreachable!("response-reader fixture")
+        }
+    }
 
     #[test]
     fn random_keys() {

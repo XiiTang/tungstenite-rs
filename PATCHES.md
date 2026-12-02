@@ -2,6 +2,21 @@
 
 Base: upstream v0.29.0 (`c2921718b76f0ed8c69a895397ed981e4a321f6f`).
 
+## Continue reading informational handshake responses
+
+Upstream v0.30.0 still verifies the first complete client response head and
+hands the rest to the upgrade or refusal handler. The Boundless MQTT WebSocket
+adapter and product Client need the final response and the bytes following it.
+Consume informational heads in the native parse state. A final 101 still uses
+the upstream upgrade checks. A final refusal still carries the native tail.
+EOF, syntax and the existing order of cumulative byte, read count, pacing and
+per-head field guards retain their existing behavior. The byte, pacing and
+client field guards now identify their actual refusal for those two adapters.
+
+Regression cases in `handshake::client::tests` cover split and coalesced heads,
+the final head and tail, cumulative bytes, pacing and header fields.
+Upstream submission is pending for review.
+
 ## Preserve the received Close; normalize only its automatic reply
 
 Boundless #643: a raw Close carrying forbidden code 1005 was reported as a normal

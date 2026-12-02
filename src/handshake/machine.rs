@@ -5,7 +5,7 @@ use log::*;
 use std::io::{Cursor, Read, Write};
 
 use crate::{
-    error::{Error, ProtocolError, Result},
+    error::{CapacityError, Error, ProtocolError, Result},
     util::NonBlockingResult,
     ReadBuffer,
 };
@@ -50,19 +50,23 @@ impl<Stream: Read + Write> HandshakeMachine<Stream> {
                         // TODO: this is slow for big headers with too many small packets.
                         // The parser has to be reworked in order to work on streams instead
                         // of buffers.
-                        Ok(if let Some((size, obj)) = Obj::try_parse(Buf::chunk(&buf))? {
+                        while let Some((size, obj)) = Obj::try_parse(Buf::chunk(&buf))? {
                             buf.advance(size);
-                            RoundResult::StageFinished(StageResult::DoneReading {
-                                result: obj,
-                                stream: self.stream,
-                                tail: buf.into_vec(),
-                            })
-                        } else {
-                            RoundResult::Incomplete(HandshakeMachine {
-                                state: HandshakeState::Reading(buf, attack_check),
-                                ..self
-                            })
-                        })
+                            if !obj.is_interim() {
+                                return Ok(RoundResult::StageFinished(StageResult::DoneReading {
+                                    result: obj,
+                                    stream: self.stream,
+                                    tail: buf.into_vec(),
+                                }));
+                            }
+                            if !buf.has_remaining() {
+                                break;
+                            }
+                        }
+                        Ok(RoundResult::Incomplete(HandshakeMachine {
+                            state: HandshakeState::Reading(buf, attack_check),
+                            ..self
+                        }))
                     }
                     None => Ok(RoundResult::WouldBlock(HandshakeMachine {
                         state: HandshakeState::Reading(buf, attack_check),
@@ -129,6 +133,11 @@ pub enum StageResult<Obj, Stream> {
 pub trait TryParse: Sized {
     /// Return Ok(None) if incomplete, Err on syntax error.
     fn try_parse(data: &[u8]) -> Result<Option<(usize, Self)>>;
+
+    /// Whether this object is an informational response before the final head.
+    fn is_interim(&self) -> bool {
+        false
+    }
 }
 
 /// The handshake state.
@@ -172,7 +181,10 @@ impl AttackCheck {
         const MIN_PACKET_CHECK_THRESHOLD: usize = 64;
 
         if self.number_of_bytes > MAX_BYTES {
-            return Err(Error::AttackAttempt);
+            return Err(Error::Capacity(CapacityError::HandshakeBytes {
+                size: self.number_of_bytes,
+                max_size: MAX_BYTES,
+            }));
         }
 
         if self.number_of_packets > MAX_PACKETS {
@@ -182,7 +194,7 @@ impl AttackCheck {
         if self.number_of_packets > MIN_PACKET_CHECK_THRESHOLD
             && self.number_of_packets * MIN_PACKET_SIZE > self.number_of_bytes
         {
-            return Err(Error::AttackAttempt);
+            return Err(Error::HandshakeReadPacing);
         }
 
         Ok(())
