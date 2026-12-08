@@ -552,22 +552,13 @@ impl WebSocketContext {
         // Upon receipt of a Ping frame, an endpoint MUST send a Pong frame in
         // response, unless it already received a Close frame. It SHOULD
         // respond with Pong frame as soon as is practical. (RFC 6455)
-        let should_flush = if let Some(msg) = self.additional_send.take() {
+        let should_flush = if self.additional_send.is_some() {
             trace!("Sending pong/close");
-            match self.buffer_frame(stream, msg) {
-                Err(Error::WriteBufferFull(msg)) => {
-                    // if an system message would exceed the buffer put it back in
-                    // `additional_send` for retry. Otherwise returning this error
-                    // may not make sense to the user, e.g. calling `flush`.
-                    if let Message::Frame(msg) = *msg {
-                        self.set_additional(msg);
-                        false
-                    } else {
-                        unreachable!()
-                    }
-                }
-                Err(err) => return Err(err),
-                Ok(_) => true,
+            // Writing out the buffer makes room, so retry once it is empty. A reply
+            // that does not fit even then stays queued.
+            self.buffer_additional(stream)? || {
+                self.frame.write_out_buffer(stream)?;
+                self.buffer_additional(stream)?
             }
         } else {
             self.unflushed_additional
@@ -586,6 +577,34 @@ impl WebSocketContext {
             Err(Error::ConnectionClosed)
         } else {
             Ok(should_flush)
+        }
+    }
+
+    /// Buffers `additional_send`, returning whether it was buffered.
+    ///
+    /// Once buffered the reply is pending until the next successful [`flush`](Self::flush).
+    fn buffer_additional<Stream>(&mut self, stream: &mut Stream) -> Result<bool>
+    where
+        Stream: Read + Write,
+    {
+        let Some(msg) = self.additional_send.take() else { return Ok(false) };
+        match self.buffer_frame(stream, msg) {
+            Err(Error::WriteBufferFull(msg)) => {
+                // if an system message would exceed the buffer put it back in
+                // `additional_send` for retry. Otherwise returning this error
+                // may not make sense to the user, e.g. calling `flush`.
+                if let Message::Frame(msg) = *msg {
+                    self.set_additional(msg);
+                    Ok(false)
+                } else {
+                    unreachable!()
+                }
+            }
+            result => {
+                // The reply is in the out buffer now, even if writing it out failed.
+                self.unflushed_additional = true;
+                result.map(|_| true)
+            }
         }
     }
 
