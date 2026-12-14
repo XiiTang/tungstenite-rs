@@ -169,9 +169,9 @@ impl FrameCodec {
         width: usize,
         server: bool,
         accept_unmasked: bool,
-        limits: (usize, usize),
+        limits: (usize, usize, bool),
     ) -> Result<()> {
-        let (frame_limit, message_limit) = limits;
+        let (frame_limit, message_limit, deflate) = limits;
         if len > i64::MAX as u64 || h.len(len) != width {
             return Err(ProtocolError::InvalidPayloadLength.into());
         }
@@ -181,7 +181,8 @@ impl FrameCodec {
         if !server && h.mask.is_some() {
             return Err(ProtocolError::MaskedFrameFromServer.into());
         }
-        if h.rsv1 || h.rsv2 || h.rsv3 {
+        let initial = matches!(h.opcode, OpCode::Data(Data::Text | Data::Binary));
+        if h.rsv2 || h.rsv3 || (h.rsv1 && !(deflate && initial)) {
             return Err(ProtocolError::NonZeroReservedBits.into());
         }
         let OpCode::Data(data) = h.opcode else {
@@ -227,7 +228,7 @@ impl FrameCodec {
         max_size: Option<usize>,
         unmask: bool,
         accept_unmasked: bool,
-        incremental: Option<usize>,
+        incremental: Option<(usize, bool)>,
     ) -> Result<Option<Frame>> {
         let max_size = max_size.unwrap_or(usize::MAX);
         loop {
@@ -235,14 +236,14 @@ impl FrameCodec {
                 let mut cursor = Cursor::new(&self.in_buffer);
                 if let Some((header, len)) = FrameHeader::parse(&mut cursor)? {
                     let width = cursor.position() as usize;
-                    if let Some(limit) = incremental {
+                    if let Some((limit, deflate)) = incremental {
                         self.admit_header(
                             &header,
                             len,
                             width,
                             unmask,
                             accept_unmasked,
-                            (max_size, limit),
+                            (max_size, limit, deflate),
                         )?;
                     } else if len > max_size as u64 {
                         return Err(CapacityError::MessageTooLong {
@@ -453,6 +454,30 @@ mod incremental_tests {
     use super::*;
 
     #[test]
+    fn rsv1_requires_negotiation_and_an_initial_data_frame() {
+        for (flag, head) in [(false, 0xc2), (true, 0xc9), (true, 0xc0), (true, 0xa1), (true, 0x91)]
+        {
+            let mut codec = FrameCodec::from_partially_read(vec![head, 0], 64);
+            assert!(matches!(
+                codec.read_frame(&mut io::empty(), None, false, false, Some((64, flag))),
+                Err(Error::Protocol(ProtocolError::NonZeroReservedBits))
+            ));
+        }
+        let mut codec = FrameCodec::from_partially_read(vec![0x41, 2, 1], 64);
+        let first =
+            codec.read_frame(&mut Paused, None, false, false, Some((64, true))).unwrap().unwrap();
+        assert!(first.header().rsv1);
+        let mut rest = &[2, 0xc0, 0][..];
+        let tail =
+            codec.read_frame(&mut rest, None, false, false, Some((64, true))).unwrap().unwrap();
+        assert!(!tail.header().rsv1);
+        assert!(matches!(
+            codec.read_frame(&mut rest, None, false, false, Some((64, true))),
+            Err(Error::Protocol(ProtocolError::NonZeroReservedBits))
+        ));
+    }
+
+    #[test]
     fn masked_slices_survive_pauses_and_preserve_fin() {
         for split in 1..8 {
             let mut head = vec![0x82, 0x88, 1, 2, 3, 4];
@@ -461,7 +486,7 @@ mod incremental_tests {
             head.extend_from_slice(&body[..split]);
             let mut codec = FrameCodec::from_partially_read(head, 128);
             let mut read = |input: &mut dyn Read| {
-                codec.read_frame(&mut &mut *input, Some(8), true, false, Some(8))
+                codec.read_frame(&mut &mut *input, Some(8), true, false, Some((8, false)))
             };
             let mut paused = Paused;
             let first = read(&mut paused).unwrap().unwrap();
@@ -487,8 +512,10 @@ mod incremental_tests {
     fn advertised_length_never_reserves_data() {
         let mut codec = FrameCodec::new(65536);
         let mut input = &[0x82, 127, 0, 0, 0, 0, 16, 0, 0, 0, 42][..];
-        let first =
-            codec.read_frame(&mut input, None, false, false, Some(1 << 28)).unwrap().unwrap();
+        let first = codec
+            .read_frame(&mut input, None, false, false, Some((1 << 28, false)))
+            .unwrap()
+            .unwrap();
         assert_eq!(first.payload(), &[42]);
         assert!(!first.header().is_final);
         assert!(codec.in_buffer.capacity() <= 65536);
@@ -499,7 +526,7 @@ mod incremental_tests {
         ] {
             let mut codec = FrameCodec::new(128);
             assert!(matches!(
-                codec.read_frame(&mut &header[..], None, false, false, Some(1)),
+                codec.read_frame(&mut &header[..], None, false, false, Some((1, false))),
                 Err(Error::Protocol(ProtocolError::InvalidPayloadLength))
             ));
         }
@@ -509,7 +536,7 @@ mod incremental_tests {
     fn controls_do_not_consume_message_budget() {
         let mut codec = FrameCodec::new(128);
         let mut input = &[1, 1, 65, 137, 2, 11, 12, 128, 0, 2, 1, 66, 128, 1][..];
-        let mut read = || codec.read_frame(&mut input, Some(1), false, false, Some(1));
+        let mut read = || codec.read_frame(&mut input, Some(1), false, false, Some((1, false)));
         assert_eq!(read().unwrap().unwrap().payload(), &[65]);
         assert_eq!(read().unwrap().unwrap().payload(), &[11, 12]);
         let fin = read().unwrap().unwrap();

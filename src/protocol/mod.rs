@@ -87,6 +87,9 @@ pub struct WebSocketConfig {
     /// Yield data as bounded Message::Frame fragments. The consumer must
     /// validate text across fragments and through FIN. Controls stay atomic.
     pub incremental_data: bool,
+    /// The incremental consumer negotiated permessage-deflate and decodes
+    /// the RSV1-marked message itself. Whole-message readers reject RSV1.
+    pub permessage_deflate: bool,
     /// When set to `true`, the server will accept and handle unmasked frames
     /// from the client. According to the RFC 6455, the server must close the
     /// connection to the client in such cases, however it seems like there are
@@ -104,6 +107,7 @@ impl Default for WebSocketConfig {
             max_message_size: Some(64 << 20),
             max_frame_size: Some(16 << 20),
             incremental_data: false,
+            permessage_deflate: false,
             accept_unmasked_frames: false,
         }
     }
@@ -138,6 +142,11 @@ impl WebSocketConfig {
     pub fn incremental_data(mut self) -> Self {
         self.incremental_data = true;
         self.read_buffer_size = 64 * 1024;
+        self
+    }
+    /// Transfer RSV1 interpretation to a negotiated incremental consumer.
+    pub fn permessage_deflate(mut self, negotiated: bool) -> Self {
+        self.permessage_deflate = negotiated;
         self
     }
 
@@ -634,9 +643,10 @@ impl WebSocketContext {
                 self.config.max_frame_size,
                 matches!(self.role, Role::Server),
                 self.config.accept_unmasked_frames,
-                self.config
-                    .incremental_data
-                    .then_some(self.config.max_message_size.unwrap_or(usize::MAX)),
+                self.config.incremental_data.then_some((
+                    self.config.max_message_size.unwrap_or(usize::MAX),
+                    self.config.permessage_deflate,
+                )),
             )
             .check_connection_reset(self.state)?
         {
@@ -662,7 +672,7 @@ impl WebSocketContext {
         // Connection_.
         {
             let hdr = frame.header();
-            if hdr.rsv1 || hdr.rsv2 || hdr.rsv3 {
+            if !self.config.incremental_data && (hdr.rsv1 || hdr.rsv2 || hdr.rsv3) {
                 return Err(Error::Protocol(ProtocolError::NonZeroReservedBits));
             }
         }

@@ -96,3 +96,12 @@ automatic replies, cancellation, timeout and I/O retry behavior are unchanged.
 protocol::frame::incremental_tests covers split masks and pauses, short
 read-ahead, large declarations, invalid widths, control interleaving, empty
 FIN and cumulative refusal. Boundless exercises both upgrade roles.
+
+## Negotiated RSV1 on incremental data
+
+An incremental consumer can opt into permessage-deflate after negotiation.
+The header parser rejects RSV1 on control frames and continuations. Only
+the first slice of an initial data frame carries the bit. The consumer
+owns decompression and decoded limits. Encoded lengths still pass header
+admission. Whole readers and plain incremental readers reject RSV1.
+See `rsv1_requires_negotiation_and_an_initial_data_frame`.
