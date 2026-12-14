@@ -84,6 +84,9 @@ pub struct WebSocketConfig {
     /// be reasonably big for all normal use-cases but small enough to prevent memory eating
     /// by a malicious user.
     pub max_frame_size: Option<usize>,
+    /// Yield data as bounded Message::Frame fragments. The consumer must
+    /// validate text across fragments and through FIN. Controls stay atomic.
+    pub incremental_data: bool,
     /// When set to `true`, the server will accept and handle unmasked frames
     /// from the client. According to the RFC 6455, the server must close the
     /// connection to the client in such cases, however it seems like there are
@@ -100,6 +103,7 @@ impl Default for WebSocketConfig {
             max_write_buffer_size: usize::MAX,
             max_message_size: Some(64 << 20),
             max_frame_size: Some(16 << 20),
+            incremental_data: false,
             accept_unmasked_frames: false,
         }
     }
@@ -127,6 +131,13 @@ impl WebSocketConfig {
     /// Set [`Self::max_message_size`].
     pub fn max_message_size(mut self, max_message_size: Option<usize>) -> Self {
         self.max_message_size = max_message_size;
+        self
+    }
+
+    /// Read data incrementally, leaving text validation to the consumer.
+    pub fn incremental_data(mut self) -> Self {
+        self.incremental_data = true;
+        self.read_buffer_size = 64 * 1024;
         self
     }
 
@@ -623,6 +634,9 @@ impl WebSocketContext {
                 self.config.max_frame_size,
                 matches!(self.role, Role::Server),
                 self.config.accept_unmasked_frames,
+                self.config
+                    .incremental_data
+                    .then_some(self.config.max_message_size.unwrap_or(usize::MAX)),
             )
             .check_connection_reset(self.state)?
         {
@@ -685,6 +699,7 @@ impl WebSocketContext {
                 }
             }
 
+            OpCode::Data(_) if self.config.incremental_data => Ok(Some(Message::Frame(frame))),
             OpCode::Data(data) => {
                 let fin = frame.header().is_final;
 

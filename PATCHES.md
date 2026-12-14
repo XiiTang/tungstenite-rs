@@ -75,3 +75,24 @@ Application refusal and transport backpressure use the existing signals.
 Regression coverage in `tests/automatic_reply_limit.rs` checks both roles,
 Pong and Close overflow, the original Close, the separate application refusal,
 exact fit, blocked output and transport flush failure.
+
+## Incremental data frames for Program WebSockets
+
+Boundless #1720. Upstream v0.30.0 still reserves the advertised frame length
+in FrameCodec and collects fragments in WebSocketContext. Program upgrades in
+src/host/http.rs and src/execution/native.rs opt into incremental_data so
+src/execution/interaction/websocket.rs can fund assembly and validate UTF-8
+outside the shared I/O lock. Other consumers still request whole messages.
+
+In incremental mode check the original header width, role, reserved bits,
+fragment ordering and declared frame and cumulative message lengths before
+reading payload. Carry the mask offset across bounded slices and WouldBlock.
+Return data as Message::Frame. The consumer owns text validation through FIN.
+Controls retain their own 125-byte limit even for smaller data budgets.
+PayloadTooLong carries the full declaration for Boundless's receive limit.
+Invalid length encodings are protocol failures. Upstream close handling,
+automatic replies, cancellation, timeout and I/O retry behavior are unchanged.
+
+protocol::frame::incremental_tests covers split masks and pauses, short
+read-ahead, large declarations, invalid widths, control interleaving, empty
+FIN and cumulative refusal. Boundless exercises both upgrade roles.

@@ -146,6 +146,16 @@ impl From<httparse::Error> for Error {
 /// Indicates the specific type/cause of a capacity error.
 #[derive(Error, Debug, PartialEq, Eq, Clone, Copy)]
 pub enum CapacityError {
+    /// Advertised length in incremental mode, before conversion to usize.
+    #[error("WebSocket payload too long: {size} > {maximum}")]
+    PayloadTooLong {
+        /// Size declared by the peer.
+        size: u64,
+        /// Configured limit.
+        maximum: usize,
+        /// True for a single frame, false for a fragmented message.
+        frame: bool,
+    },
     /// Too many headers provided (see [`httparse::Error::TooManyHeaders`]).
     #[error("Too many headers")]
     TooManyHeaders,
@@ -194,6 +204,9 @@ pub enum SubProtocolError {
 #[allow(missing_copy_implementations)]
 #[derive(Error, Debug, PartialEq, Eq, Clone)]
 pub enum ProtocolError {
+    /// Nonminimal length or set high bit in the 64-bit form.
+    #[error("Invalid WebSocket payload length encoding")]
+    InvalidPayloadLength,
     /// Use of the wrong HTTP method (the WebSocket protocol requires the GET method be used).
     #[error("Unsupported HTTP method used - only GET is allowed")]
     WrongHttpMethod,
