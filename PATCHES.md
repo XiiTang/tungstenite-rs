@@ -108,20 +108,28 @@ See `rsv1_requires_negotiation_and_an_initial_data_frame`.
 ## Final HTTP switch
 
 Upstream v0.30.0 compares only the first whole Connection and Upgrade
-fields (see snapview/tungstenite-rs#575). Boundless Client transport and
+fields. Boundless Client transport and
 network/websocket.rs for MQTT need token membership for Connection and a
 single actual switch across Upgrade lines. Keep the same protocol errors
 and handshake bounds. final_switch_and_connection_use_all_list_items
 checks independent lists after 103, a substring and an extra switch.
+
+With project approval, Boundless carries the Connection and Upgrade fix
+for this inherited upstream defect. snapview/tungstenite-rs#575 addressed
+Connection and was closed unmerged. Boundless has not filed an upstream
+report yet. [TODO: add the upstream report link when filed.]
 
 ## Control frames during Close
 
 Upstream v0.30.0 suppresses Pong after sending Close. Boundless's Program
 reader in execution/interaction.rs continues reading until peer Close or
 cutoff. Answer a crossing Ping there under the existing automatic reply
-limits (snapview/tungstenite-rs#586). Keep the application write ban and
+limits. Keep the application write ban and
 the read gate after peer Close. crossing_ping_is_answered_before_peer_close
 checks both roles with and without a finite cap.
+
+With project approval, Boundless carries the Pong fix for the inherited
+upstream defect tracked in snapview/tungstenite-rs#586.
 
 Adopt upstream 2bff8c9 (snapview/tungstenite-rs#574). Version 0.30.0
 classifies registered 1014 as invalid and replies 1002. Preserve the code
