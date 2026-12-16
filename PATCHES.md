@@ -7,8 +7,7 @@ Base: upstream v0.29.0 (`c2921718b76f0ed8c69a895397ed981e4a321f6f`).
 Upstream v0.30.0 still verifies the first complete client response head and
 hands the rest to the upgrade or refusal handler. The Boundless MQTT WebSocket
 adapter and product Client need the final response and the bytes following it.
-Consume informational heads in the native parse state. A final 101 still uses
-the upstream upgrade checks. A final refusal still carries the native tail.
+Consume informational heads in the native parse state. A final 101 uses the list checks below. A final refusal still carries the native tail.
 EOF, syntax and the existing order of cumulative byte, read count, pacing and
 per-head field guards retain their existing behavior. The byte, pacing and
 client field guards now identify their actual refusal for those two adapters.
@@ -105,3 +104,12 @@ the first slice of an initial data frame carries the bit. The consumer
 owns decompression and decoded limits. Encoded lengths still pass header
 admission. Whole readers and plain incremental readers reject RSV1.
 See `rsv1_requires_negotiation_and_an_initial_data_frame`.
+
+## Final HTTP switch
+
+Upstream v0.30.0 compares only the first whole Connection and Upgrade
+fields (see snapview/tungstenite-rs#575). Boundless Client transport and
+network/websocket.rs for MQTT need token membership for Connection and a
+single actual switch across Upgrade lines. Keep the same protocol errors
+and handshake bounds. final_switch_and_connection_use_all_list_items
+checks independent lists after 103, a substring and an extra switch.

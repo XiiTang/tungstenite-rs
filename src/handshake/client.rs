@@ -216,6 +216,16 @@ struct VerifyData {
     subprotocols: Option<Vec<String>>,
 }
 
+fn list_items<'a>(headers: &'a HeaderMap, name: &'static str) -> impl Iterator<Item = &'a [u8]> {
+    headers.get_all(name).into_iter().flat_map(|value| {
+        value.as_bytes().split(|&b| b == b',').filter_map(|item| {
+            let start = item.iter().position(|b| !matches!(b, b' ' | b'\t'))?;
+            let end = item.iter().rposition(|b| !matches!(b, b' ' | b'\t'))?;
+            Some(&item[start..=end])
+        })
+    })
+}
+
 impl VerifyData {
     pub fn verify_response(&self, response: Response) -> Result<Response> {
         // 1. If the status code received from the server is not 101, the
@@ -226,28 +236,16 @@ impl VerifyData {
 
         let headers = response.headers();
 
-        // 2. If the response lacks an |Upgrade| header field or the |Upgrade|
-        // header field contains a value that is not an ASCII case-
-        // insensitive match for the value "websocket", the client MUST
-        // _Fail the WebSocket Connection_. (RFC 6455)
-        if !headers
-            .get("Upgrade")
-            .and_then(|h| h.to_str().ok())
-            .map(|h| h.eq_ignore_ascii_case("websocket"))
-            .unwrap_or(false)
+        // RFC 9110 §§5.6.1, 7.8. A 101 lists the actual switches.
         {
-            return Err(Error::Protocol(ProtocolError::MissingUpgradeWebSocketHeader));
+            let mut switches = list_items(headers, "Upgrade");
+            if !switches.next().is_some_and(|s| s.eq_ignore_ascii_case(b"websocket"))
+                || switches.next().is_some()
+            {
+                return Err(Error::Protocol(ProtocolError::MissingUpgradeWebSocketHeader));
+            }
         }
-        // 3.  If the response lacks a |Connection| header field or the
-        // |Connection| header field doesn't contain a token that is an
-        // ASCII case-insensitive match for the value "Upgrade", the client
-        // MUST _Fail the WebSocket Connection_. (RFC 6455)
-        if !headers
-            .get("Connection")
-            .and_then(|h| h.to_str().ok())
-            .map(|h| h.eq_ignore_ascii_case("Upgrade"))
-            .unwrap_or(false)
-        {
+        if !list_items(headers, "Connection").any(|s| s.eq_ignore_ascii_case(b"upgrade")) {
             return Err(Error::Protocol(ProtocolError::MissingConnectionUpgradeHeader));
         }
         // 4.  If the response lacks a |Sec-WebSocket-Accept| header field or
@@ -351,6 +349,32 @@ mod tests {
     use super::{Error, HandshakeMachine, StageResult};
     use crate::client::IntoClientRequest;
     use std::io::{Read, Write};
+
+    #[test]
+    fn final_switch_and_connection_use_all_list_items() {
+        use super::super::machine::RoundResult;
+        let verifier = super::VerifyData { accept_key: "key".into(), subprotocols: None };
+        for (connection, upgrade, valid) in [
+            ("keep-alive, uPgRaDe", "websocket", true),
+            (",\r\nConnection: Upgrade", "websocket", true),
+            ("Upgrade", ", \tWebSocket ,", true),
+            ("xupgrade", "websocket", false),
+            ("Upgrade", "websocket\r\nUpgrade: example", false),
+        ] {
+            let bytes = format!("HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 101 Switching Protocols\r\nConnection: {connection}\r\nUpgrade: {upgrade}\r\nSec-WebSocket-Accept: key\r\n\r\n");
+            let mut machine = HandshakeMachine::start_read(CappedRead(bytes.as_bytes(), 1024));
+            loop {
+                match machine.single_round::<Response>().unwrap() {
+                    RoundResult::Incomplete(next) => machine = next,
+                    RoundResult::StageFinished(StageResult::DoneReading { result, .. }) => {
+                        assert_eq!(verifier.verify_response(result).is_ok(), valid, "{bytes}");
+                        break;
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
+    }
 
     #[test]
     fn informational_heads_keep_the_final_head_and_read_ahead() {
