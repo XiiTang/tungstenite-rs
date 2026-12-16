@@ -248,45 +248,38 @@ impl VerifyData {
         if !list_items(headers, "Connection").any(|s| s.eq_ignore_ascii_case(b"upgrade")) {
             return Err(Error::Protocol(ProtocolError::MissingConnectionUpgradeHeader));
         }
-        // 4.  If the response lacks a |Sec-WebSocket-Accept| header field or
-        // the |Sec-WebSocket-Accept| contains a value other than the
-        // base64-encoded SHA-1 of ... the client MUST _Fail the WebSocket
-        // Connection_. (RFC 6455)
-        if !headers.get("Sec-WebSocket-Accept").map(|h| h == &self.accept_key).unwrap_or(false) {
+        // RFC 6455 §§4.1, 11.3.3–4. Neither field may repeat in a response.
+        let mut accepts = headers.get_all("Sec-WebSocket-Accept").iter();
+        if !accepts.next().is_some_and(|key| key == &self.accept_key) {
             return Err(Error::Protocol(ProtocolError::SecWebSocketAcceptKeyMismatch));
         }
-        // 5.  If the response includes a |Sec-WebSocket-Extensions| header
-        // field and this header field indicates the use of an extension
-        // that was not present in the client's handshake (the server has
-        // indicated an extension not requested by the client), the client
-        // MUST _Fail the WebSocket Connection_. (RFC 6455)
-        // TODO
-
-        // 6.  If the response includes a |Sec-WebSocket-Protocol| header field
-        // and this header field indicates the use of a subprotocol that was
-        // not present in the client's handshake (the server has indicated a
-        // subprotocol not requested by the client), the client MUST _Fail
-        // the WebSocket Connection_. (RFC 6455)
-        if headers.get("Sec-WebSocket-Protocol").is_none() && self.subprotocols.is_some() {
-            return Err(Error::Protocol(ProtocolError::SecWebSocketSubProtocolError(
-                SubProtocolError::NoSubProtocol,
+        if accepts.next().is_some() {
+            return Err(Error::Protocol(ProtocolError::InvalidHeader(
+                http::header::SEC_WEBSOCKET_ACCEPT.into(),
             )));
         }
 
-        if headers.get("Sec-WebSocket-Protocol").is_some() && self.subprotocols.is_none() {
-            return Err(Error::Protocol(ProtocolError::SecWebSocketSubProtocolError(
-                SubProtocolError::ServerSentSubProtocolNoneRequested,
+        // This handshake enables no extensions. Incremental readers negotiate
+        // permessage-deflate separately before entering the frame codec.
+        if headers.contains_key("Sec-WebSocket-Extensions") {
+            return Err(Error::Protocol(ProtocolError::InvalidHeader(
+                http::header::SEC_WEBSOCKET_EXTENSIONS.into(),
             )));
         }
 
-        if let Some(returned_subprotocol) = headers.get("Sec-WebSocket-Protocol") {
-            if let Some(accepted_subprotocols) = &self.subprotocols {
-                if !accepted_subprotocols.contains(&returned_subprotocol.to_str()?.to_string()) {
-                    return Err(Error::Protocol(ProtocolError::SecWebSocketSubProtocolError(
-                        SubProtocolError::InvalidSubProtocol,
-                    )));
-                }
+        let mut selected = headers.get_all("Sec-WebSocket-Protocol").iter();
+        let error = match (selected.next(), &self.subprotocols) {
+            (None, None) => None,
+            (None, Some(_)) => Some(SubProtocolError::NoSubProtocol),
+            (Some(_), None) => Some(SubProtocolError::ServerSentSubProtocolNoneRequested),
+            (Some(value), Some(offered)) => {
+                let name = value.to_str()?;
+                (selected.next().is_some() || !offered.iter().any(|s| s == name))
+                    .then_some(SubProtocolError::InvalidSubProtocol)
             }
+        };
+        if let Some(error) = error {
+            return Err(Error::Protocol(ProtocolError::SecWebSocketSubProtocolError(error)));
         }
 
         Ok(response)
@@ -349,6 +342,27 @@ mod tests {
     use super::{Error, HandshakeMachine, StageResult};
     use crate::client::IntoClientRequest;
     use std::io::{Read, Write};
+
+    #[test]
+    fn final_selection_must_be_unambiguous_and_offered() {
+        let verifier = super::VerifyData {
+            accept_key: "key".into(),
+            subprotocols: Some(vec!["mqtt".into()]),
+        };
+        for extra in [
+            "",
+            "Sec-WebSocket-Accept: conflicting\r\n",
+            "Sec-WebSocket-Protocol: chat\r\n",
+            "Sec-WebSocket-Extensions: permessage-deflate\r\n",
+        ] {
+            let bytes = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+                 Sec-WebSocket-Accept: key\r\nSec-WebSocket-Protocol: mqtt\r\n{extra}\r\n"
+            );
+            let (_, response) = Response::try_parse(bytes.as_bytes()).unwrap().unwrap();
+            assert_eq!(verifier.verify_response(response).is_ok(), extra.is_empty(), "{bytes}");
+        }
+    }
 
     #[test]
     fn final_switch_and_connection_use_all_list_items() {

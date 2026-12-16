@@ -128,3 +128,16 @@ classifies registered 1014 as invalid and replies 1002. Preserve the code
 and reason for network/websocket.rs and echo them. close_observation
 checks both roles and the unchanged handling of forbidden codes.
 Neither change alters cancellation, timeout, flush or retry handling.
+
+## Native client selections
+
+The fork supports permessage-deflate on incremental reads. Boundless
+host/http.rs negotiates it before entering the codec. The native handshake
+in crates/client/src/transport.rs and network/websocket.rs for MQTT offers
+no extensions and consumes no negotiation result. Reject extension fields
+there. Upstream v0.30.0 skips that check and reads only the first Accept
+and subprotocol fields. Reject repeated fields before handing off the
+stream (RFC 6455 §§4.1, 11.3.3–4). Preserve missing selection and key
+mismatch errors, refusal bodies, timeouts, cancellation and retry behavior.
+The raw responses in final_selection_must_be_unambiguous_and_offered cover
+a valid selection, conflicting keys, two selections and unsolicited deflate.
