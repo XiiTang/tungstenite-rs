@@ -699,10 +699,8 @@ impl WebSocketContext {
                     }
                     OpCtl::Ping => {
                         let data = frame.into_payload();
-                        // No ping processing after we sent a close frame.
-                        if self.state.is_active() {
-                            self.automatic_reply(Frame::pong(data.clone()), None)?;
-                        }
+                        // Only receipt of Close ends this duty (RFC 6455 §5.5.2).
+                        self.automatic_reply(Frame::pong(data.clone()), None)?;
                         Ok(Some(Message::Ping(data)))
                     }
                     OpCtl::Pong => Ok(Some(Message::Pong(frame.into_payload()))),

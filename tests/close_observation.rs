@@ -52,7 +52,7 @@ fn frame(payload: &[u8]) -> Option<CloseFrame> {
 #[test]
 fn original_close_and_automatic_reply_in_both_roles() {
     for role in [Role::Client, Role::Server] {
-        for code in [None, Some(1000u16), Some(1002), Some(1005), Some(1006), Some(1015), Some(999)]
+        for code in [None, Some(1000u16), Some(1002), Some(1014), Some(1005), Some(1006), Some(1015), Some(999)]
         {
             let mut payload = Vec::new();
             if let Some(code) = code {
@@ -75,12 +75,12 @@ fn original_close_and_automatic_reply_in_both_roles() {
                 opposite,
                 None,
             );
-            let expected = match frame(&payload) {
-                Some(frame) if !frame.code.is_allowed() => Some(CloseFrame {
+            let expected = match code {
+                Some(999 | 1005 | 1006 | 1015) => Some(CloseFrame {
                     code: CloseCode::Protocol,
                     reason: "Protocol violation".into(),
                 }),
-                frame => frame,
+                _ => frame(&payload),
             };
             assert_eq!(reply.read().unwrap(), Message::Close(expected));
             let _ = socket.read();

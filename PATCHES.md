@@ -113,3 +113,18 @@ network/websocket.rs for MQTT need token membership for Connection and a
 single actual switch across Upgrade lines. Keep the same protocol errors
 and handshake bounds. final_switch_and_connection_use_all_list_items
 checks independent lists after 103, a substring and an extra switch.
+
+## Control frames during Close
+
+Upstream v0.30.0 suppresses Pong after sending Close. Boundless's Program
+reader in execution/interaction.rs continues reading until peer Close or
+cutoff. Answer a crossing Ping there under the existing automatic reply
+limits (snapview/tungstenite-rs#586). Keep the application write ban and
+the read gate after peer Close. crossing_ping_is_answered_before_peer_close
+checks both roles with and without a finite cap.
+
+Adopt upstream 2bff8c9 (snapview/tungstenite-rs#574). Version 0.30.0
+classifies registered 1014 as invalid and replies 1002. Preserve the code
+and reason for network/websocket.rs and echo them. close_observation
+checks both roles and the unchanged handling of forbidden codes.
+Neither change alters cancellation, timeout, flush or retry handling.

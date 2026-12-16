@@ -136,3 +136,20 @@ fn admitted_close_survives_pending_io_and_requires_transport_flush() {
         assert_eq!(wire.outgoing[0], 0x88);
     }
 }
+
+#[test]
+fn crossing_ping_is_answered_before_peer_close() {
+    for role in [Role::Client, Role::Server] {
+        for maximum in [128, usize::MAX] {
+            let mut ws = socket(role, maximum, peer_control(role, 9, b"abc"));
+            ws.get_mut().stalled = false;
+            ws.close(None).unwrap();
+            ws.get_mut().outgoing.clear();
+            assert_eq!(ws.read().unwrap(), Message::Ping("abc".into()));
+            ws.flush().unwrap();
+            let other = if role == Role::Client { Role::Server } else { Role::Client };
+            let mut peer = socket(other, maximum, ws.get_ref().outgoing.clone());
+            assert_eq!(peer.read().unwrap(), Message::Pong("abc".into()));
+        }
+    }
+}
